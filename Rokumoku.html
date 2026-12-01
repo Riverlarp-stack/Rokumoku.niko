@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>六目並べ 23×23 オンライン</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.5/peerjs.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; touch-action: manipulation; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    background: #1a1a1a;
+    color: #eee;
+    overflow: hidden;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+  }
+  #header {
+    padding: 8px 12px;
+    background: #222;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-shrink: 0;
+    font-size: 14px;
+    gap: 8px;
+  }
+  #status { font-weight: bold; }
+  #room-info { font-size: 12px; opacity: 0.85; word-break: break-all; }
+  #controls button {
+    margin-left: 4px;
+    padding: 6px 10px;
+    border: none;
+    border-radius: 6px;
+    background: #444;
+    color: white;
+    cursor: pointer;
+    font-size: 13px;
+  }
+  #controls button:active { background: #666; }
+  #board-container {
+    flex: 1;
+    overflow: auto;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background: #2a2a2a;
+  }
+  #board {
+    display: grid;
+    background: #c9a16b;
+    border: 2px solid #8b5a2b;
+    touch-action: none;
+  }
+  .cell {
+    width: 26px;
+    height: 26px;
+    border: 1px solid rgba(0,0,0,0.15);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+  .stone {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    pointer-events: none;
+  }
+  .black { background: radial-gradient(circle at 30% 30%, #555, #000); box-shadow: 1px 1px 2px rgba(0,0,0,0.5); }
+  .white { background: radial-gradient(circle at 30% 30%, #fff, #ddd); box-shadow: 1px 1px 2px rgba(0,0,0,0.4); }
+  .preview {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    opacity: 0.45;
+    pointer-events: none;
+  }
+  .preview.black { background: #000; }
+  .preview.white { background: #fff; }
+  #modal {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.8);
+    display: none;
+    justify-content: center;
+    align-items: center;
+    z-index: 100;
+  }
+  #modal.active { display: flex; }
+  .modal-content {
+    background: #333;
+    padding: 20px;
+    border-radius: 12px;
+    width: 92%;
+    max-width: 380px;
+    text-align: center;
+  }
+  .modal-content h2 { margin-bottom: 8px; }
+  .modal-content p { font-size: 13px; opacity: 0.85; margin-bottom: 12px; }
+  .modal-content input {
+    width: 100%;
+    padding: 11px;
+    margin: 8px 0;
+    border-radius: 6px;
+    border: none;
+    font-size: 16px;
+    text-align: center;
+  }
+  .modal-content button {
+    width: 100%;
+    padding: 12px;
+    margin-top: 8px;
+    border: none;
+    border-radius: 8px;
+    background: #4caf50;
+    color: white;
+    font-size: 15px;
+    cursor: pointer;
+  }
+  .modal-content button.secondary { background: #555; }
+  #roomIdDisplay {
+    background: #222;
+    padding: 10px;
+    border-radius: 8px;
+    font-size: 18px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    margin: 10px 0;
+    word-break: break-all;
+  }
+  .waiting { color: #ffcc00; }
+</style>
+</head>
+<body>
+
+<div id="header">
+  <div style="flex:1;min-width:0">
+    <div id="status">メニュー</div>
+    <div id="room-info"></div>
+  </div>
+  <div id="controls">
+    <button onclick="toggleFullscreen()">全画面</button>
+    <button onclick="showMenu()">メニュー</button>
+  </div>
+</div>
+
+<div id="board-container">
+  <div id="board"></div>
+</div>
+
+<div id="modal" class="active">
+  <div class="modal-content" id="menuContent">
+    <h2>六目並べ 23×23</h2>
+    <p>2回タップで石を置きます</p>
+
+    <button onclick="startLocalAI(true)">AIと対局（先手・黒）</button>
+    <button onclick="startLocalAI(false)">AIと対局（後手・白）</button>
+    <button onclick="startLocal2P()">ローカル2人対戦</button>
+
+    <hr style="margin:18px 0;border-color:#555">
+
+    <button onclick="createRoom()">ルームを作成（オンライン）</button>
+    <input type="text" id="roomIdInput" placeholder="ルームIDを入力">
+    <button class="secondary" onclick="joinRoom()">ルームに参加</button>
+  </div>
+</div>
+
+<script>
+const SIZE = 23;
+const boardEl = document.getElementById('board');
+const statusEl = document.getElementById('status');
+const roomInfoEl = document.getElementById('room-info');
+const modal = document.getElementById('modal');
+const menuContent = document.getElementById('menuContent');
+
+let board = Array.from({length: SIZE}, () => Array(SIZE).fill(0));
+let currentPlayer = 1;
+let gameMode = null;
+let myColor = 1;
+let isMyTurn = true;
+let preview = null;
+let gameOver = false;
+
+let peer = null;
+let conn = null;
+let roomId = null;
+let isHost = false;
+
+function createBoard() {
+  boardEl.innerHTML = '';
+  boardEl.style.gridTemplateColumns = `repeat(${SIZE}, 26px)`;
+  boardEl.style.gridTemplateRows = `repeat(${SIZE}, 26px)`;
+
+  for (let r = 0; r < SIZE; r++) {
+    for (let c = 0; c < SIZE; c++) {
+      const cell = document.createElement('div');
+      cell.className = 'cell';
+      cell.dataset.r = r;
+      cell.dataset.c = c;
+      cell.addEventListener('click', () => handleTap(r, c));
+      cell.addEventListener('touchend', e => {
+        e.preventDefault();
+        handleTap(r, c);
+      }, {passive: false});
+      boardEl.appendChild(cell);
+    }
+  }
+  render();
+}
+
+function render() {
+  const cells = boardEl.children;
+  for (let r = 0; r < SIZE; r++) {
+    for (let c = 0; c < SIZE; c++) {
+      const cell = cells[r * SIZE + c];
+      cell.innerHTML = '';
+      if (board[r][c] === 1) {
+        const s = document.createElement('div');
+        s.className = 'stone black';
+        cell.appendChild(s);
+      } else if (board[r][c] === 2) {
+        const s = document.createElement('div');
+        s.className = 'stone white';
+        cell.appendChild(s);
+      } else if (preview && preview.r === r && preview.c === c) {
+        const p = document.createElement('div');
+        p.className = `preview ${currentPlayer === 1 ? 'black' : 'white'}`;
+        cell.appendChild(p);
+      }
+    }
+  }
+}
+
+function handleTap(r, c) {
+  if (gameOver || !isMyTurn || board[r][c] !== 0) return;
+  if (gameMode === 'online' && !conn) return;
+
+  if (preview && preview.r === r && preview.c === c) {
+    placeStone(r, c, true);
+    preview = null;
+  } else {
+    preview = {r, c};
+    render();
+  }
+}
+
+function placeStone(r, c, sendToPeer = false) {
+  if (board[r][c] !== 0 || gameOver) return;
+
+  board[r][c] = currentPlayer;
+  preview = null;
+  render();
+
+  if (checkWin(r, c, currentPlayer)) {
+    endGame(currentPlayer);
+    if (sendToPeer && conn && conn.open) {
+      conn.send({type: 'move', r, c, player: currentPlayer, win: true});
+    }
+    return;
+  }
+
+  if (sendToPeer && conn && conn.open) {
+    conn.send({type: 'move', r, c, player: currentPlayer});
+  }
+
+  currentPlayer = 3 - currentPlayer;
+  updateStatus();
+
+  if (gameMode === 'ai' && currentPlayer !== myColor) {
+    isMyTurn = false;
+    setTimeout(aiMove, 280);
+  } else if (gameMode === 'online') {
+    isMyTurn = (currentPlayer === myColor);
+  } else {
+    isMyTurn = true;
+  }
+}
+
+function checkWin(r, c, player) {
+  const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+  for (const [dr, dc] of dirs) {
+    let count = 1;
+    for (let i = 1; i < 5; i++) {
+      const nr = r + dr*i, nc = c + dc*i;
+      if (nr<0||nr>=SIZE||nc<0||nc>=SIZE||board[nr][nc]!==player) break;
+      count++;
+    }
+    for (let i = 1; i < 5; i++) {
+      const nr = r - dr*i, nc = c - dc*i;
+      if (nr<0||nr>=SIZE||nc<0||nc>=SIZE||board[nr][nc]!==player) break;
+      count++;
+    }
+    if (count >= 5) return true;
+  }
+  return false;
+}
+
+function endGame(winner) {
+  gameOver = true;
+  isMyTurn = false;
+  statusEl.textContent = (winner === 1 ? '黒' : '白') + 'の勝ち！';
+}
+
+function aiMove() {
+  if (gameOver) return;
+  let bestScore = -Infinity;
+  let bestMoves = [];
+  const candidates = getCandidates();
+
+  for (const [r, c] of candidates) {
+    board[r][c] = currentPlayer;
+    const score = evaluate(r, c, currentPlayer) - evaluate(r, c, 3-currentPlayer) * 0.9;
+    board[r][c] = 0;
+    if (score > bestScore) {
+      bestScore = score;
+      bestMoves = [[r,c]];
+    } else if (score === bestScore) bestMoves.push([r,c]);
+  }
+  if (bestMoves.length === 0) {
+    const mid = Math.floor(SIZE/2);
+    bestMoves = [[mid, mid]];
+  }
+  const [r, c] = bestMoves[Math.floor(Math.random()*bestMoves.length)];
+  placeStone(r, c);
+  isMyTurn = true;
+}
+
+function getCandidates() {
+  const set = new Set();
+  for (let r=0;r<SIZE;r++) for (let c=0;c<SIZE;c++) {
+    if (board[r][c] !== 0) {
+      for (let dr=-2;dr<=2;dr++) for (let dc=-2;dc<=2;dc++) {
+        const nr=r+dr, nc=c+dc;
+        if (nr>=0&&nr<SIZE&&nc>=0&&nc<SIZE&&board[nr][nc]===0) set.add(nr+','+nc);
+      }
+    }
+  }
+  if (set.size === 0) return [[Math.floor(SIZE/2), Math.floor(SIZE/2)]];
+  return [...set].map(s => s.split(',').map(Number));
+}
+
+function evaluate(r, c, player) {
+  let score = 0;
+  const dirs = [[1,0],[0,1],[1,1],[1,-1]];
+  for (const [dr,dc] of dirs) {
+    let count=1, open=0;
+    for (let i=1;i<5;i++) {
+      const nr=r+dr*i, nc=c+dc*i;
+      if (nr<0||nr>=SIZE||nc<0||nc>=SIZE) break;
+      if (board[nr][nc]===player) count++;
+      else if (board[nr][nc]===0) { open++; break; }
+      else break;
+    }
+    for (let i=1;i<5;i++) {
+      const nr=r-dr*i, nc=c-dc*i;
+      if (nr<0||nr>=SIZE||nc<0||nc>=SIZE) break;
+      if (board[nr][nc]===player) count++;
+      else if (board[nr][nc]===0) { open++; break; }
+      else break;
+    }
+    if (count>=5) score += 100000;
+    else if (count===4 && open>=1) score += 10000;
+    else if (count===3 && open>=2) score += 1000;
+    else if (count===3 && open===1) score += 120;
+    else if (count===2 && open>=2) score += 50;
+    else score += count * 8;
+  }
+  return score;
+}
+
+function resetBoard() {
+  board = Array.from({length: SIZE}, () => Array(SIZE).fill(0));
+  currentPlayer = 1;
+  preview = null;
+  gameOver = false;
+  isMyTurn = true;
+  render();
+}
+
+function startLocalAI(humanFirst = true) {
+  cleanupPeer();
+  gameMode = 'ai';
+  myColor = humanFirst ? 1 : 2;
+  resetBoard();
+  modal.classList.remove('active');
+  roomInfoEl.textContent = 'AI対局';
+  updateStatus();
+  if (!humanFirst) {
+    isMyTurn = false;
+    setTimeout(aiMove, 400);
+  }
+}
+
+function startLocal2P() {
+  cleanupPeer();
+  gameMode = 'local';
+  myColor = 1;
+  resetBoard();
+  modal.classList.remove('active');
+  roomInfoEl.textContent = 'ローカル2人';
+  updateStatus();
+}
+
+function updateStatus() {
+  if (gameOver) return;
+  const turn = currentPlayer === 1 ? '黒' : '白';
+  if (gameMode === 'ai') {
+    statusEl.textContent = isMyTurn ? `あなたの番（${turn}）` : 'AI思考中...';
+  } else if (gameMode === 'online') {
+    statusEl.textContent = isMyTurn ? `あなたの番（${turn}）` : `相手の番（${turn}）`;
+  } else {
+    statusEl.textContent = `${turn}の番`;
+  }
+}
+
+function cleanupPeer() {
+  if (conn) { try { conn.close(); } catch(e){} conn = null; }
+  if (peer) { try { peer.destroy(); } catch(e){} peer = null; }
+  roomId = null;
+  isHost = false;
+}
+
+function createRoom() {
+  cleanupPeer();
+  menuContent.innerHTML = `
+    <h2>ルーム作成中...</h2>
+    <p class="waiting">接続準備をしています</p>
+  `;
+
+  peer = new Peer();
+
+  peer.on('open', id => {
+    roomId = id;
+    isHost = true;
+    gameMode = 'online';
+    myColor = 1;
+    resetBoard();
+    isMyTurn = true;
+
+    menuContent.innerHTML = `
+      <h2>ルーム作成完了</h2>
+      <p>このIDを相手に伝えてください</p>
+      <div id="roomIdDisplay">${id}</div>
+      <button onclick="navigator.clipboard.writeText('${id}').then(()=>alert('コピーしました'))">IDをコピー</button>
+      <p class="waiting" style="margin-top:14px">相手の参加を待っています...</p>
+      <button class="secondary" onclick="showMenu()">キャンセル</button>
+    `;
+    roomInfoEl.textContent = `ルーム: ${id.slice(0,8)}...（黒）`;
+  });
+
+  peer.on('connection', c => {
+    conn = c;
+    setupConnection();
+    modal.classList.remove('active');
+    statusEl.textContent = '相手が参加しました！あなたは黒';
+    roomInfoEl.textContent = `接続中（あなたは黒）`;
+    updateStatus();
+  });
+
+  peer.on('error', err => {
+    console.error(err);
+    alert('エラー: ' + err.type + '\nもう一度試してください');
+    showMenu();
+  });
+}
+
+function joinRoom() {
+  const id = document.getElementById('roomIdInput').value.trim();
+  if (!id) return alert('ルームIDを入力してください');
+
+  cleanupPeer();
+  menuContent.innerHTML = `
+    <h2>接続中...</h2>
+    <p class="waiting">相手に接続しています</p>
+  `;
+
+  peer = new Peer();
+  peer.on('open', () => {
+    conn = peer.connect(id, {reliable: true});
+    setupConnection();
+
+    conn.on('open', () => {
+      isHost = false;
+      gameMode = 'online';
+      myColor = 2;
+      roomId = id;
+      resetBoard();
+      isMyTurn = false;
+      modal.classList.remove('active');
+      statusEl.textContent = '接続成功！あなたは白';
+      roomInfoEl.textContent = `接続中（あなたは白）`;
+      updateStatus();
+    });
+  });
+
+  peer.on('error', err => {
+    console.error(err);
+    alert('接続に失敗しました。IDが正しいか、相手がルームを開いているか確認してください。');
+    showMenu();
+  });
+}
+
+function setupConnection() {
+  conn.on('data', data => {
+    if (data.type === 'move') {
+      if (board[data.r][data.c] === 0) {
+        currentPlayer = data.player;
+        placeStone(data.r, data.c, false);
+        if (data.win) endGame(data.player);
+      }
+    }
+  });
+
+  conn.on('close', () => {
+    statusEl.textContent = '相手が切断しました';
+    isMyTurn = false;
+    roomInfoEl.textContent = '切断されました';
+  });
+
+  conn.on('error', () => {
+    statusEl.textContent = '接続エラー';
+  });
+}
+
+function showMenu() {
+  cleanupPeer();
+  modal.classList.add('active');
+  menuContent.innerHTML = `
+    <h2>六目並べ 23×23</h2>
+    <p>2回タップで石を置きます</p>
+    <button onclick="startLocalAI(true)">AIと対局（先手・黒）</button>
+    <button onclick="startLocalAI(false)">AIと対局（後手・白）</button>
+    <button onclick="startLocal2P()">ローカル2人対戦</button>
+    <hr style="margin:18px 0;border-color:#555">
+    <button onclick="createRoom()">ルームを作成（オンライン）</button>
+    <input type="text" id="roomIdInput" placeholder="ルームIDを入力">
+    <button class="secondary" onclick="joinRoom()">ルームに参加</button>
+  `;
+  statusEl.textContent = 'メニュー';
+  roomInfoEl.textContent = '';
+}
+
+function toggleFullscreen() {
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen().catch(()=>{});
+  } else {
+    document.exitFullscreen();
+  }
+}
+
+createBoard();
+</script>
+</body>
+</html>
